@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>كنيستنا (تجريبي)</title>
+<style>
+body{font-family:sans-serif;max-width:480px;margin:auto;padding:16px;background:#f4f1ec}
+input,select,button{display:block;width:100%;box-sizing:border-box;margin:6px 0;padding:12px;font-size:16px}
+input[type=checkbox]{display:inline;width:auto}
+button{background:#7a1f2b;color:#fff;border:0;border-radius:8px}
+section{background:#fff;border-radius:10px;padding:12px;margin:10px 0}
+iframe{width:100%;aspect-ratio:16/9;border:0}
+#msg{color:#a12622;font-weight:bold}
+</style>
+</head>
+<body>
+<p id="msg"></p><main id="app"></main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script>
+// غيّر السطرين دول بس
+const URL_ = 'https://uslotrolfwvybrmpyhuy.supabase.co';
+const KEY = 'sb_publishable_TPJbdYorl2EzILv8gDu8mg_IekgkEez';
+
+const db = supabase.createClient(URL_, KEY);
+const app = document.getElementById('app'), msg = document.getElementById('msg');
+const STAGES = {'':'بدون خدمة',pm:'ابتدائي بنين',pf:'ابتدائي بنات',rm:'إعدادي بنين',rf:'إعدادي بنات',sm:'ثانوي بنين',sf:'ثانوي بنات',y:'شباب'};
+
+const el = (tag, text, ...kids) => { const e = document.createElement(tag); e.textContent = text || ''; e.append(...kids); return e; };
+const btn = (text, fn) => { const b = el('button', text); b.type = 'button'; b.onclick = () => fn().catch(fail); return b; };
+const card = (...kids) => el('section', '', ...kids);
+const fail = e => { msg.textContent = e.message; };
+const ok = r => { if (r.error) throw r.error; return r.data; };
+const last = days => days.map(a => a.day).sort().pop();
+
+function input(name, hint, type = 'text', required = true) {
+  const i = el('input'); Object.assign(i, {name, placeholder: hint, type, required}); return i;
+}
+function select(name, options) {
+  const s = el('select'); s.name = name;
+  for (const [v, t] of Object.entries(options)) { const o = el('option', t); o.value = v; s.append(o); }
+  return s;
+}
+function form(title, fields, label, fn) {
+  const f = el('form', '', el('h3', title), ...fields, el('button', label));
+  f.onsubmit = e => { e.preventDefault(); msg.textContent = ''; fn(Object.fromEntries(new FormData(f))).catch(fail); };
+  return card(f);
+}
+const here = () => new Promise((res, rej) => navigator.geolocation.getCurrentPosition(
+  p => res({p_lat: p.coords.latitude, p_lng: p.coords.longitude}),
+  () => rej(new Error('لازم تسمح بالموقع')), {enableHighAccuracy: true}));
+
+async function start() {
+  msg.textContent = '';
+  const {session} = ok(await db.auth.getSession());
+  if (!session) return app.replaceChildren(form('دخول',
+    [input('email', 'الإيميل', 'email'), input('password', 'كلمة السر', 'password')], 'دخول',
+    async d => { ok(await db.auth.signInWithPassword(d)); await start(); }));
+  const me = ok(await db.from('staff').select('role,stage,church_id').eq('user_id', session.user.id).maybeSingle());
+  const out = btn('خروج', async () => { await db.auth.signOut(); location.reload(); });
+  const view = !me ? await family(session.user.id) : me.role === 'priest' ? await priest(me) : await servant(me);
+  app.replaceChildren(...view, out);
+}
+
+async function feed(canDelete) {
+  const posts = ok(await db.from('posts').select('*').order('created_at', {ascending: false}).limit(20));
+  const names = {sermon: 'عظة', event: 'موعد', live: 'بث مباشر'};
+  return [el('h3', 'أخبار الكنيسة'), ...posts.map(p => {
+    const c = card(el('b', names[p.kind] + ': ' + p.title));
+    const yt = p.link && p.link.match(/(?:youtu\.be\/|youtube\.com\/(?:watch\?v=|live\/))([\w-]{11})/);
+    if (yt) { const v = el('iframe'); v.src = 'https://www.youtube.com/embed/' + yt[1]; v.allowFullscreen = true; c.append(v); }
+    if (p.link) { const a = el('a', 'فتح الرابط'); a.href = p.link; a.target = '_blank'; a.rel = 'noopener'; c.append(el('div', '', a)); }
+    if (canDelete) c.append(btn('حذف', async () => { ok(await db.from('posts').delete().eq('id', p.id)); await start(); }));
+    return c;
+  })];
+}
+
+async function family(uid) {
+  const fam = ok(await db.from('families').select('id,approved,members(id,full_name,stage,attendance(day)),visits(reason,status)').eq('head_user_id', uid).maybeSingle());
+  if (!fam) return [form('تسجيل الأسرة',
+    [input('head_name', 'اسم رب الأسرة'), input('phone', 'الموبايل', 'tel'), input('address', 'العنوان')], 'حفظ',
+    async d => {
+      const c = ok(await db.from('churches').select('id').limit(1).single());
+      ok(await db.from('families').insert({...d, church_id: c.id})); await start();
+    })];
+  const boxes = [];
+  const list = fam.members.map(m => {
+    const b = el('input'); b.type = 'checkbox'; b.value = m.id; boxes.push(b);
+    return el('div', '', b, ' ' + m.full_name + ' | ' + STAGES[m.stage || ''] + ' | آخر حضور: ' + (last(m.attendance) || 'لا يوجد'));
+  });
+  const view = [el('h3', 'أسرتي'), card(...list)];
+  if (!fam.approved) return [...view, el('p', 'أضف أفراد الأسرة (وإنت منهم)، وبعدها أبونا يعتمدها'),
+    form('فرد جديد', [input('full_name', 'الاسم'), input('relation', 'صلة القرابة'),
+      select('gender', {male: 'ذكر', female: 'أنثى'}), input('birth_date', 'تاريخ الميلاد', 'date', false),
+      input('education', 'المؤهل', 'text', false), input('job', 'الوظيفة', 'text', false),
+      select('stage', STAGES), input('health', 'حالة صحية (اختياري)', 'text', false)], 'إضافة',
+      async ({health, ...d}) => {
+        d.birth_date = d.birth_date || null; d.stage = d.stage || null;
+        const m = ok(await db.from('members').insert({...d, family_id: fam.id}).select('id').single());
+        if (health) ok(await db.from('member_health').insert({member_id: m.id, details: health}));
+        await start();
+      })];
+  view.push(btn('سجل حضور المختارين', async () => {
+    const ids = boxes.filter(b => b.checked).map(b => b.value);
+    if (!ids.length) throw new Error('اختار الأسماء الأول');
+    const n = ok(await db.rpc('check_in', {...await here(), p_members: ids}));
+    await start(); msg.textContent = n ? 'تم تسجيل ' + n : 'لم يُسجل: مسجلين النهارده أو إنت بعيد عن الكنيسة';
+  }));
+  view.push(form('محتاج زيارة (للطوارئ اتصل بأبونا أو الإسعاف 123)',
+    [input('reason', 'السبب'), select('urgent', {false: 'عادي', true: 'عاجل'})], 'إرسال',
+    async d => { ok(await db.from('visits').insert({family_id: fam.id, reason: d.reason, urgent: d.urgent === 'true'})); await start(); }));
+  fam.visits.forEach(v => view.push(card(el('div', v.reason + ' - ' + (v.status === 'done' ? 'تمت' : 'استلمناه')))));
+  return [...view, ...await feed(false)];
+}
+
+async function servant(me) {
+  const list = ok(await db.rpc('servant_list'));
+  const add = form('تسجيل مخدوم جديد (راجع القائمة الأول عشان مايتكررش)',
+    [input('p_name', 'اسم المخدوم'), input('p_parent', 'اسم ولي الأمر'), input('p_phone', 'موبايل ولي الأمر', 'tel'),
+      input('p_address', 'العنوان', 'text', false), input('p_birth', 'تاريخ الميلاد', 'date', false),
+      select('p_gender', {male: 'ذكر', female: 'أنثى'})], 'إضافة',
+    async d => { d.p_birth = d.p_birth || null; ok(await db.rpc('servant_add', d)); await start(); });
+  return [el('h3', 'خدمة ' + STAGES[me.stage]), add, ...list.map(m => card(
+    el('b', m.full_name), el('div', 'ولي الأمر: ' + m.parent + ' | ' + m.phone + ' | ' + (m.address || '')),
+    el('div', 'آخر حضور: ' + (m.last_day || 'لا يوجد')),
+    btn('حاضر النهارده', async () => { ok(await db.rpc('servant_mark', {p: m.id})); await start(); }))),
+    ...await feed(false)];
+}
+
+async function priest(me) {
+  const fams = ok(await db.from('families').select('id,head_name,phone,address,approved,members(full_name,relation,member_health(details),attendance(day)),priest_notes(note)').order('approved'));
+  const visits = ok(await db.from('visits').select('id,reason,urgent,families(head_name,phone,address)').eq('status', 'new').order('urgent', {ascending: false}));
+  const limit = new Date(Date.now() - 14 * 864e5).toISOString().slice(0, 10);
+  const absent = fams.filter(f => f.approved).flatMap(f => f.members
+    .filter(m => !(last(m.attendance) >= limit))
+    .map(m => el('div', m.full_name + ' | ' + f.phone + ' | ' + (last(m.attendance) || 'لم يحضر'))));
+  ok(await db.rpc('servant_list'))
+    .filter(m => !(m.last_day >= limit))
+    .forEach(m => absent.push(el('div', m.full_name + ' | ' + m.phone + ' | ' + (m.last_day || 'لم يحضر'))));
+  return [el('h3', 'طلبات الزيارة'), ...visits.map(v => card(
+      el('b', (v.urgent ? 'عاجل: ' : '') + v.families.head_name + ' - ' + v.reason),
+      el('div', v.families.phone + ' | ' + (v.families.address || '')),
+      btn('تمت الزيارة', async () => { ok(await db.from('visits').update({status: 'done'}).eq('id', v.id)); await start(); }))),
+    el('h3', 'غياب أسبوعين أو أكثر'), card(...absent),
+    el('h3', 'الأسر'), ...fams.map(f => {
+      const c = card(el('b', f.head_name + (f.approved ? ' ✓' : ' (في الانتظار)')), el('div', f.phone + ' | ' + (f.address || '')));
+      f.members.forEach(m => c.append(el('div', m.full_name + ' - ' + m.relation + ' ' + [].concat(m.member_health || []).map(h => '| ' + h.details).join(''))));
+      f.priest_notes.forEach(n => c.append(el('div', 'ملاحظة: ' + n.note)));
+      if (!f.approved) c.append(btn('اعتماد الأسرة', async () => { ok(await db.from('families').update({approved: true}).eq('id', f.id)); await start(); }));
+      c.append(form('', [input('note', 'ملاحظة خاصة')], 'حفظ الملاحظة',
+        async d => { ok(await db.from('priest_notes').insert({family_id: f.id, note: d.note})); await start(); }));
+      return c;
+    }),
+    form('نشر جديد', [select('kind', {sermon: 'عظة', event: 'قداس أو اجتماع أو صلاة', live: 'بث مباشر'}),
+      input('title', 'العنوان والميعاد'), input('link', 'رابط https (اختياري)', 'url', false)], 'نشر',
+      async d => { d.link = d.link || null; ok(await db.from('posts').insert({...d, church_id: me.church_id})); await start(); }),
+    btn('أنا في الكنيسة: احفظ موقعها', async () => { ok(await db.rpc('set_location', await here())); msg.textContent = 'تم حفظ الموقع'; }),
+    ...await feed(true)];
+}
+
+start().catch(fail);
+</script>
+</body>
+</html>
